@@ -196,7 +196,7 @@ function makeRequest(url, path = '/') {
 
     const options = {
       method: 'GET',
-      timeout: 5000,
+      timeout: 10000, // 10 seconds - Lighthouse recommends <2.5s but we need to be forgiving
       headers: {
         'User-Agent': 'NeckToChoke-Scanner/1.0'
       }
@@ -228,9 +228,67 @@ function makeRequest(url, path = '/') {
 
     req.on('timeout', () => {
       req.destroy();
-      reject(new Error('Request timeout'));
+      reject(new Error('TIMEOUT'));
     });
   });
+}
+
+/**
+ * Analyze the HTML to understand what kind of site this is
+ * Returns context about forms, inputs, and functionality
+ */
+function analyzeSiteContext(htmlBody) {
+  if (!htmlBody) {
+    return {
+      hasLoginForm: false,
+      hasForms: false,
+      hasPasswordFields: false,
+      hasUserInput: false,
+      hasEcommerce: false,
+      isStatic: true
+    };
+  }
+
+  const htmlLower = htmlBody.toLowerCase();
+
+  // Check for login/auth forms
+  const hasLoginForm = htmlLower.includes('type="password"') ||
+                       htmlLower.includes('login') ||
+                       htmlLower.includes('signin') ||
+                       htmlLower.includes('sign-in') ||
+                       htmlLower.includes('log in');
+
+  // Check for any forms at all
+  const hasForms = htmlLower.includes('<form');
+
+  // Check for password fields
+  const hasPasswordFields = htmlLower.includes('type="password"');
+
+  // Check for user input areas (comments, posts, search)
+  const hasUserInput = htmlLower.includes('<textarea') ||
+                       htmlLower.includes('type="text"') ||
+                       htmlLower.includes('comment') ||
+                       htmlLower.includes('search');
+
+  // Check for e-commerce indicators
+  const hasEcommerce = htmlLower.includes('cart') ||
+                       htmlLower.includes('checkout') ||
+                       htmlLower.includes('add to cart') ||
+                       htmlLower.includes('buy now') ||
+                       htmlLower.includes('price') ||
+                       htmlLower.includes('payment');
+
+  // Determine if it's likely a static site
+  const isStatic = !hasForms && !hasUserInput;
+
+  return {
+    hasLoginForm,
+    hasForms,
+    hasPasswordFields,
+    hasUserInput,
+    hasEcommerce,
+    isStatic
+  };
 }
 
 /**
@@ -242,6 +300,10 @@ async function checkSecurityHeaders(url) {
   try {
     const response = await makeRequest(url);
     const headers = response.headers;
+    const htmlBody = response.body;
+
+    // Analyze what kind of site this is
+    const siteContext = analyzeSiteContext(htmlBody);
 
     // Check for HTTPS
     const parsedUrl = new URL(url);
@@ -256,12 +318,48 @@ async function checkSecurityHeaders(url) {
 
     // Check for Strict-Transport-Security (HSTS)
     if (!headers['strict-transport-security']) {
+      const hstsMessages = [
+        {
+          description: 'No Strict-Transport-Security (HSTS) header found. Even though you\'re using HTTPS, browsers won\'t remember to always use it. Users who type "yoursite.com" (no https://) could be intercepted on first visit. It\'s like installing a great security system on your house but not telling anyone to actually use it - people might just walk through the unlocked side door.',
+          recommendation: 'Add: Strict-Transport-Security: max-age=31536000; includeSubDomains. This tells browsers to always use HTTPS for your site for the next year. Paste this into your AI tool and ask it to add this header to your server config or hosting platform settings.'
+        },
+        {
+          description: 'Missing HSTS header. Without this, users can still access your site over HTTP if they type the wrong URL or click an old link. This creates an opportunity for man-in-the-middle attacks. Imagine sending a postcard (HTTP) instead of a sealed envelope (HTTPS) - anyone can read it as it travels through the mail system.',
+          recommendation: 'Implement HSTS: Strict-Transport-Security: max-age=31536000; includeSubDomains; preload. The "preload" directive gets you into browsers\' hardcoded HTTPS lists. Copy this recommendation and ask ChatGPT/Claude how to add it to your specific hosting platform.'
+        },
+        {
+          description: 'Your site is missing the HSTS (HTTP Strict Transport Security) header. This means if someone shares a link to "http://yoursite.com" instead of "https://", users might connect insecurely before being redirected. It\'s like having a bouncer at your club who sometimes forgets to check IDs - most of the time it\'s fine, but when they forget, anyone gets in.',
+          recommendation: 'Add the header: Strict-Transport-Security: max-age=31536000; includeSubDomains. Set max-age to at least 1 year (31536000 seconds). If you\'re on Netlify, Vercel, or similar, they usually have a toggle for this in settings.'
+        }
+      ];
+
+      const randomMsg = hstsMessages[Math.floor(Math.random() * hstsMessages.length)];
+
       vulnerabilities.push({
         severity: 'medium',
         title: 'Missing HSTS Header',
-        description: 'The Strict-Transport-Security header is missing. This means browsers won\'t be forced to use HTTPS.',
-        recommendation: 'Add the header: Strict-Transport-Security: max-age=31536000; includeSubDomains'
+        description: randomMsg.description,
+        recommendation: randomMsg.recommendation
       });
+    } else {
+      // HSTS is present - check if max-age is too short
+      const hstsValue = headers['strict-transport-security'];
+      const maxAgeMatch = hstsValue.match(/max-age=(\d+)/i);
+
+      if (maxAgeMatch) {
+        const maxAge = parseInt(maxAgeMatch[1]);
+        const oneYear = 31536000;
+
+        if (maxAge < oneYear) {
+          const days = Math.floor(maxAge / 86400);
+          vulnerabilities.push({
+            severity: 'low',
+            title: 'HSTS Max-Age Too Short',
+            description: `You have HSTS enabled, but max-age is only ${days} days. This is too short. Your HSTS header: "${hstsValue}"`,
+            recommendation: `Increase max-age to at least 1 year (31536000 seconds). Current value: ${maxAge} seconds.`
+          });
+        }
+      }
     }
 
     // Check for X-Frame-Options (skip if CSP frame-ancestors is present)
@@ -269,11 +367,35 @@ async function checkSecurityHeaders(url) {
     const hasFrameAncestors = cspHeader.includes('frame-ancestors');
 
     if (!headers['x-frame-options'] && !hasFrameAncestors) {
+      // Adjust severity based on whether they have login forms or payment flows
+      let severity = 'low';
+      let contextNote = '';
+
+      if (siteContext.hasLoginForm || siteContext.hasEcommerce) {
+        severity = 'medium';
+        contextNote = ' We detected login forms or payment flows on your site, which makes clickjacking a real risk.';
+      } else if (siteContext.isStatic) {
+        contextNote = ' Your site appears to be static with no login forms, so this is low priority. Clickjacking mainly matters when there are buttons worth tricking users into clicking.';
+      }
+
+      const xfoMessages = [
+        {
+          description: 'Missing X-Frame-Options header. Your site can be loaded in an iframe on any other site.' + contextNote + ' Attackers use this for "clickjacking" - they load your site invisibly and put fake buttons on top of your real buttons. When users think they\'re clicking "Close Ad," they\'re actually clicking "Transfer All Money" on your hidden page underneath. It\'s like putting a clear plastic sheet with fake buttons over your ATM screen.',
+          recommendation: 'Add X-Frame-Options: DENY (blocks all iframing) or X-Frame-Options: SAMEORIGIN (allows iframing only by your own site). Or use the modern CSP approach: Content-Security-Policy: frame-ancestors \'none\'. If you built with Lovable/v0, copy this and ask your AI tool to add it.'
+        },
+        {
+          description: 'No X-Frame-Options header detected. Anyone can embed your site in an iframe.' + contextNote + ' This enables clickjacking attacks where hackers load your site invisibly in the background and trick users into clicking your login button or "Delete Account" button when they think they\'re clicking something harmless. It\'s like those prank shows where someone puts an invisible barrier in a doorway - except instead of walking into plastic wrap, users are clicking buttons they can\'t see.',
+          recommendation: 'Set X-Frame-Options: DENY if you never need your site in an iframe, or SAMEORIGIN if you only need to iframe your own pages. This blocks malicious sites from embedding yours. Ask ChatGPT/Claude: "How do I add X-Frame-Options: DENY to my [hosting platform] site?"'
+        }
+      ];
+
+      const randomMsg = xfoMessages[Math.floor(Math.random() * xfoMessages.length)];
+
       vulnerabilities.push({
-        severity: 'medium',
+        severity: severity,
         title: 'Missing X-Frame-Options',
-        description: 'Your site can be embedded in iframes, making it vulnerable to clickjacking attacks.',
-        recommendation: 'Add the header: X-Frame-Options: DENY or SAMEORIGIN, or use CSP frame-ancestors directive'
+        description: randomMsg.description,
+        recommendation: randomMsg.recommendation
       });
     }
 
@@ -282,19 +404,71 @@ async function checkSecurityHeaders(url) {
       vulnerabilities.push({
         severity: 'low',
         title: 'Missing X-Content-Type-Options',
-        description: 'Browsers might incorrectly guess file types, potentially leading to XSS attacks.',
-        recommendation: 'Add the header: X-Content-Type-Options: nosniff'
+        description: 'Browsers might incorrectly guess file types, potentially leading to XSS attacks. Think of it like this: you send someone a text file, but their computer decides "this looks like it could be a program" and runs it. Without this header, browsers might execute files that should just be displayed as text.',
+        recommendation: 'Add the header: X-Content-Type-Options: nosniff. This is an easy one-liner. Copy "X-Content-Type-Options: nosniff" and ask your AI tool to add it to your response headers.'
       });
     }
 
     // Check for Content-Security-Policy
     if (!headers['content-security-policy']) {
+      // Adjust severity and message based on site type
+      let severity = 'medium';
+      let contextNote = '';
+
+      if (siteContext.isStatic) {
+        severity = 'low';
+        contextNote = ' Your site appears to be static (no forms or user input), so this is lower priority - but still good practice.';
+      } else if (siteContext.hasUserInput || siteContext.hasForms) {
+        severity = 'medium';
+        contextNote = ' We detected forms or user input on your site, which makes this more important.';
+      }
+
+      // Vary the message slightly to avoid looking cookie-cutter
+      const cspMessages = [
+        {
+          description: 'No Content-Security-Policy header found. Without CSP, attackers can inject malicious scripts into your pages (XSS attacks). This is one of the most common ways sites get compromised.' + contextNote + ' Think of it like this: you built a house but didn\'t put locks on the windows. Sure, you locked the front door, but anyone can climb through a window and rearrange your furniture - or worse, steal everything.',
+          recommendation: 'Add a Content-Security-Policy header that whitelists trusted sources for scripts, styles, and other resources. Start strict (e.g., default-src \'self\') and expand as needed. If you\'re using Lovable, v0, or similar tools, ask your AI to add this header to your deployment config.'
+        },
+        {
+          description: 'Missing Content-Security-Policy header. CSP is your defense against cross-site scripting (XSS) attacks - where hackers inject malicious code into your site. Without it, you\'re wide open.' + contextNote + ' It\'s like leaving your car unlocked with the keys in the ignition and a sign that says "free car" - you\'re just making it easy for them.',
+          recommendation: 'Implement a CSP header to control which scripts can run on your site. Even a basic policy like "default-src \'self\'; script-src \'self\' https://cdn.example.com" is better than nothing. Copy this exact recommendation and paste it into ChatGPT/Claude/Cursor and they\'ll help you add it.'
+        },
+        {
+          description: 'No CSP (Content Security Policy) detected. This means if an attacker finds any way to inject code into your page - even through a comment field - they can run whatever JavaScript they want.' + contextNote + ' It\'s kind of like giving them your entire keyring and daring them to guess which key opens your front door. Eventually they\'ll find the right one.',
+          recommendation: 'Add Content-Security-Policy: default-src \'self\' as a starting point. This blocks all external resources until you explicitly allow them. Yes, it might break things initially, but that\'s the point - you need to know what\'s loading. Ask your AI tool to implement this and fix any breakages.'
+        }
+      ];
+
+      const randomMsg = cspMessages[Math.floor(Math.random() * cspMessages.length)];
+
       vulnerabilities.push({
-        severity: 'medium',
+        severity: severity,
         title: 'Missing Content Security Policy',
-        description: 'No CSP header found. This makes your site more vulnerable to XSS attacks.',
-        recommendation: 'Add a Content-Security-Policy header to control what resources can load.'
+        description: randomMsg.description,
+        recommendation: randomMsg.recommendation
       });
+    } else {
+      // CSP is present - acknowledge it and check if it's too permissive
+      const cspValue = headers['content-security-policy'];
+
+      // Check for unsafe CSP directives
+      const hasUnsafeInline = cspValue.includes("'unsafe-inline'");
+      const hasUnsafeEval = cspValue.includes("'unsafe-eval'");
+      const hasWildcard = cspValue.includes('*') && !cspValue.includes("'*'"); // wildcard sources (excluding 'unsafe-*')
+
+      if (hasUnsafeInline || hasUnsafeEval || hasWildcard) {
+        let issues = [];
+        if (hasUnsafeInline) issues.push("'unsafe-inline' (allows any inline scripts)");
+        if (hasUnsafeEval) issues.push("'unsafe-eval' (allows eval() and similar dangerous functions)");
+        if (hasWildcard) issues.push("wildcard (*) sources (allows loading from anywhere)");
+
+        vulnerabilities.push({
+          severity: 'medium',
+          title: 'Weak Content Security Policy',
+          description: `You have a CSP header, but it's too permissive. Your policy includes: ${issues.join(', ')}. This defeats much of the security benefit. It's like installing a state-of-the-art alarm system but setting the code to "1234" and telling everyone what it is.`,
+          recommendation: `Tighten your CSP by removing unsafe directives. Replace 'unsafe-inline' with nonces or hashes. Remove 'unsafe-eval' entirely if possible. Replace wildcards with specific trusted domains. Copy your current CSP header value and paste it into ChatGPT/Claude with: "This CSP is too permissive, make it stricter without breaking my site."`
+        });
+      }
     }
 
     // Check for Server header exposure
@@ -306,21 +480,116 @@ async function checkSecurityHeaders(url) {
     );
 
     if (serverHeader && !isPlatformHeader) {
+      // Show the actual server header value to prove we scanned
       vulnerabilities.push({
         severity: 'low',
         title: 'Server Information Exposure',
-        description: `Your server is advertising itself as: ${serverHeader}. This gives attackers information about your stack.`,
-        recommendation: 'Remove or obscure the Server header to avoid revealing your technology stack.'
+        description: `Your site is broadcasting its server technology: "${serverHeader}". This tells attackers exactly what software you're running, making it easier to find known vulnerabilities. It's like putting a "Protected by ADT Security" sign on your door - except you're telling burglars which lock-picking tutorial to watch.`,
+        recommendation: `Remove or obscure the Server header. Most web servers let you disable this. For example: nginx can use "server_tokens off;" Apache can use "ServerTokens Prod". Or replace it with something generic like "Server: webserver"`
       });
     }
 
   } catch (error) {
+    // If the site timed out, report it as a performance/availability issue
+    if (error.message === 'TIMEOUT') {
+      vulnerabilities.push({
+        severity: 'high',
+        title: 'Site Took Too Long to Load',
+        description: 'Wow. Your site took more than 10 seconds to respond. This is way too slow. Research shows 53% of mobile users abandon sites that take longer than 3 seconds to load. At 10+ seconds, you\'ve lost almost everyone. Google recommends sites load in under 2.5 seconds for good performance.',
+        recommendation: 'Optimize your server response time, enable caching, use a CDN, compress your assets, and reduce server-side processing time. Slow sites hurt SEO rankings, user experience, and conversion rates.'
+      });
+    } else {
+      vulnerabilities.push({
+        severity: 'info',
+        title: 'Could Not Connect',
+        description: `Unable to connect to ${url}: ${error.message}`,
+        recommendation: 'Make sure the URL is correct and publicly accessible.'
+      });
+    }
+  }
+
+  // Check for permissive CORS
+  const corsHeader = headers['access-control-allow-origin'];
+  if (corsHeader === '*') {
     vulnerabilities.push({
-      severity: 'info',
-      title: 'Could Not Connect',
-      description: `Unable to connect to ${url}: ${error.message}`,
-      recommendation: 'Make sure the URL is correct and publicly accessible.'
+      severity: 'high',
+      title: 'Permissive CORS Policy',
+      description: `Your site allows requests from ANY domain (Access-Control-Allow-Origin: *). This is a huge security risk if you have any API endpoints or sensitive data. Any website can make requests to your backend and steal user data. This is especially common in AI-generated code that just copies CORS examples without understanding them.`,
+      recommendation: `Change your CORS policy to only allow specific trusted domains. Instead of "*", use your actual domain like "https://yoursite.com". If you're using Netlify/Vercel, check your API route configuration. Ask your AI tool: "My CORS is set to * which is insecure, change it to only allow my domain."`
     });
+  }
+
+  return vulnerabilities;
+}
+
+/**
+ * Check for AI-builder specific risks
+ * Runs all checks in parallel for efficiency
+ */
+async function checkAIBuilderRisks(url) {
+  const vulnerabilities = [];
+
+  // Check for exposed .map files (source maps reveal original code)
+  const mapFiles = ['/main.js.map', '/bundle.js.map', '/app.js.map', '/index.js.map'];
+
+  // Check for hardcoded API keys in common JS files
+  const jsFiles = ['/main.js', '/app.js', '/bundle.js', '/index.js', '/script.js'];
+
+  // Run all file checks in parallel for speed
+  const allFileChecks = [
+    ...mapFiles.map(file => makeRequest(url, file).catch(() => null)),
+    ...jsFiles.map(file => makeRequest(url, file).catch(() => null))
+  ];
+
+  const results = await Promise.all(allFileChecks);
+
+  // Check .map file results (first 4 results)
+  for (let i = 0; i < mapFiles.length; i++) {
+    const response = results[i];
+    if (response && response.statusCode === 200 && response.body && response.body.includes('"sources"')) {
+      vulnerabilities.push({
+        severity: 'medium',
+        title: 'Exposed Source Map Files',
+        description: `Your JavaScript source maps are publicly accessible (${mapFiles[i]}). These files reveal your original source code, including comments, variable names, and potentially API endpoints or logic you wanted to keep private. Most AI code generators include these by default for debugging, but they shouldn't be in production.`,
+        recommendation: `Remove .map files from production builds. If you're using Vite, set "sourcemap: false" in production. For webpack, remove "devtool" in prod config. For Netlify/Vercel, add a build script that deletes *.map files. Ask your AI tool: "Remove source maps from my production build."`
+      });
+      break; // Only flag once if we find any
+    }
+  }
+
+  // Check JS file results for API keys (next 5 results)
+  const apiKeyPatterns = [
+    /['\"]?api[_-]?key['\"]?\s*[:=]\s*['"]([A-Za-z0-9_-]{20,})['"]/i,
+    /['\"]?apikey['\"]?\s*[:=]\s*['"]([A-Za-z0-9_-]{20,})['"]/i,
+    /['\"]?secret['\"]?\s*[:=]\s*['"]([A-Za-z0-9_-]{20,})['"]/i,
+    /sk-[A-Za-z0-9]{20,}/,  // OpenAI keys
+    /AIza[A-Za-z0-9_-]{35}/,  // Google API keys
+    /AKIA[A-Z0-9]{16}/,  // AWS keys
+  ];
+
+  for (let i = 0; i < jsFiles.length; i++) {
+    const response = results[mapFiles.length + i];
+    if (response && response.statusCode === 200 && response.body) {
+      const body = response.body;
+
+      let foundKey = false;
+      for (const pattern of apiKeyPatterns) {
+        if (pattern.test(body)) {
+          foundKey = true;
+          break;
+        }
+      }
+
+      if (foundKey) {
+        vulnerabilities.push({
+          severity: 'critical',
+          title: 'Hardcoded API Keys in JavaScript',
+          description: `We found what looks like hardcoded API keys in your JavaScript files (${jsFiles[i]}). This is EXTREMELY common in AI-generated code because ChatGPT/Claude don't know you're deploying to production. Anyone can view your JavaScript, extract these keys, and rack up charges on your API accounts or access your backend. This is probably the #1 way AI-built apps get hacked.`,
+          recommendation: `URGENT: Rotate those API keys immediately (they're already compromised). Move all API keys to environment variables on the server-side. Never put API keys in client-side JavaScript. Use a backend API route that holds the keys securely. Ask your AI tool: "My API keys are exposed in client JavaScript, move them to server-side environment variables."`
+        });
+        break; // Only flag once
+      }
+    }
   }
 
   return vulnerabilities;
@@ -543,17 +812,29 @@ async function checkExposedFiles(url) {
 async function scanUrl(url) {
   console.log(`Scanning: ${url}`);
 
+  const scanStartTime = Date.now();
+
   const results = {
     url: url,
     scannedAt: new Date().toISOString(),
     vulnerabilities: []
   };
 
-  // Run all checks
+  // Run header checks first
   const headerVulns = await checkSecurityHeaders(url);
-  const fileVulns = await checkExposedFiles(url);
 
-  results.vulnerabilities = [...headerVulns, ...fileVulns];
+  // If site timed out on homepage, stop here - don't waste time on other checks
+  const hasTimeout = headerVulns.some(v => v.title === 'Site Took Too Long to Load');
+
+  if (hasTimeout) {
+    // Site is too slow - just return the timeout error and skip everything else
+    results.vulnerabilities = headerVulns;
+  } else {
+    // Site is responsive - continue with other checks
+    const fileVulns = await checkExposedFiles(url);
+    const aiBuilderVulns = await checkAIBuilderRisks(url);
+    results.vulnerabilities = [...headerVulns, ...fileVulns, ...aiBuilderVulns];
+  }
 
   // Calculate summary
   const critical = results.vulnerabilities.filter(v => v.severity === 'critical').length;
@@ -561,12 +842,20 @@ async function scanUrl(url) {
   const medium = results.vulnerabilities.filter(v => v.severity === 'medium').length;
   const low = results.vulnerabilities.filter(v => v.severity === 'low').length;
 
+  const scanDuration = Date.now() - scanStartTime;
+
   results.summary = {
     total: results.vulnerabilities.length,
     critical,
     high,
     medium,
     low
+  };
+
+  // Add scan metadata to prove we actually scanned this specific site
+  results.scanMetadata = {
+    duration: scanDuration,
+    timestamp: Date.now()
   };
 
   return results;

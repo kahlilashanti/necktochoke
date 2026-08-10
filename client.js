@@ -363,6 +363,13 @@ document.addEventListener('DOMContentLoaded', () => {
         // Start progress bar animation
         const progressInterval = startProgressBar();
 
+        // Add a 5-second timer to show "slow site" message
+        const slowSiteTimer = setTimeout(() => {
+          if (loadingSubtext) {
+            loadingSubtext.textContent = "This site is slow...don't fall asleep yet...";
+          }
+        }, 5000);
+
         // Scroll to loading message
         setTimeout(() => {
           loadingMessage.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -420,6 +427,9 @@ document.addEventListener('DOMContentLoaded', () => {
             throw new Error(data.error || 'Scan failed');
           }
 
+          // Clear the slow site timer
+          clearTimeout(slowSiteTimer);
+
           // Stop progress bar and hide loading
           stopProgressBar(progressInterval);
           setTimeout(() => {
@@ -429,6 +439,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         } catch (error) {
           console.error('Scan error:', error);
+
+          // Clear the slow site timer
+          clearTimeout(slowSiteTimer);
+
           stopProgressBar(progressInterval);
           loadingMessage.classList.remove('active');
 
@@ -468,7 +482,7 @@ document.addEventListener('DOMContentLoaded', () => {
     resultsContent.appendChild(whyShouldICare);
 
     // Create summary section
-    const summary = createSummary(data.summary);
+    const summary = createSummary(data.summary, data);
     resultsContent.appendChild(summary);
 
     // Store all advice for copying
@@ -622,7 +636,7 @@ document.addEventListener('DOMContentLoaded', () => {
      Create Summary Card
      =================================== */
 
-  function createSummary(summary) {
+  function createSummary(summary, data) {
     const summaryDiv = document.createElement('div');
     summaryDiv.className = 'summary';
 
@@ -643,6 +657,9 @@ document.addEventListener('DOMContentLoaded', () => {
       scoreText = 'Could Be Better';
     }
 
+    // Add scan metadata to prove we scanned
+    const scanTime = data.scanMetadata ? `Scanned in ${(data.scanMetadata.duration / 1000).toFixed(2)}s` : '';
+
     summaryDiv.innerHTML = `
       <h3>Security Score</h3>
       <div class="score ${scoreClass}">${scoreText}</div>
@@ -651,6 +668,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ${summary.high > 0 ? `<p style="color: #ff6666;">${summary.high} high</p>` : ''}
       ${summary.medium > 0 ? `<p style="color: #ffaa00;">${summary.medium} medium</p>` : ''}
       ${summary.low > 0 ? `<p style="color: #888;">${summary.low} low</p>` : ''}
+      ${scanTime ? `<p style="color: #666; font-size: 0.85rem; margin-top: 0.5rem;">${scanTime}</p>` : ''}
     `;
 
     return summaryDiv;

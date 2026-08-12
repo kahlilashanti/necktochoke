@@ -4,7 +4,9 @@
   "description": "Security scanner for non-technical founders",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test-scanner.js",
+    "precommit": "bash pre-commit.sh"
   },
   "keywords": [
     "security",

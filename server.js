@@ -447,6 +447,17 @@ async function checkSecurityHeaders(url) {
       });
     }
 
+    // Check for permissive CORS
+    const corsHeader = headers['access-control-allow-origin'];
+    if (corsHeader === '*') {
+      vulnerabilities.push({
+        severity: 'high',
+        title: 'Permissive CORS Policy',
+        description: `Your site allows requests from ANY domain (Access-Control-Allow-Origin: *). This is a huge security risk if you have any API endpoints or sensitive data. Any website can make requests to your backend and steal user data. This is especially common in AI-generated code that just copies CORS examples without understanding them.`,
+        recommendation: `Change your CORS policy to only allow specific trusted domains. Instead of "*", use your actual domain like "https://yoursite.com". If you're using Netlify/Vercel, check your API route configuration. Ask your AI tool: "My CORS is set to * which is insecure, change it to only allow my domain."`
+      });
+    }
+
   } catch (error) {
     // If the site timed out, report it as a performance/availability issue
     if (error.message === 'TIMEOUT') {

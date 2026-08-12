@@ -1,0 +1,212 @@
+# Claude Code Session Rules
+
+**CRITICAL: These rules apply to ALL Claude Code sessions working on this project.**
+
+## Testing is Mandatory
+
+1. **Before ANY code changes:**
+   - Read `TESTING.md` to understand testing requirements
+   - Run `npm test` to verify current state
+
+2. **After ANY code changes:**
+   - Run `npm test` to verify changes don't break functionality
+   - If tests fail, FIX THE ISSUE before proceeding
+   - Never suggest bypassing tests with `--no-verify`
+
+3. **Before committing:**
+   - Tests run automatically via pre-commit hook
+   - If blocked, it means tests failed - fix them
+   - Never commit broken code
+
+## Never Deploy Broken Code
+
+On August 9th, 2026, we deployed code with a variable scoping bug that crashed production. The bug was in commit c0d975d where CORS checking code accessed `headers` outside the try-catch block where it was defined.
+
+**This is unacceptable and cannot happen again.**
+
+### What Went Wrong
+- 642 lines of code changed in one commit
+- No tests existed to catch the bug
+- Code was never run before deploying
+- Variable scoping error: `ReferenceError: headers is not defined`
+- Entire scanner crashed for all users
+
+### Safeguards Now In Place
+1. **Integration tests** (`test-scanner.js`) - Tests actual scanner functionality
+2. **Pre-commit hook** - Runs automatically, blocks bad commits
+3. **GitHub Actions CI** - Runs tests on every push
+4. **Syntax checks** - Catches obvious errors before commit
+
+### Your Responsibility as Claude
+
+When working on this codebase:
+
+**ALWAYS:**
+- Run tests before and after changes
+- Test code locally before suggesting commits
+- Verify syntax is valid
+- Read test output and understand failures
+- Suggest fixes when tests fail
+
+**NEVER:**
+- Suggest committing without running tests
+- Bypass pre-commit hooks
+- Ignore test failures
+- Deploy code that hasn't been tested
+- Make large refactors without comprehensive testing
+
+## Code Quality Standards
+
+1. **Variable Scoping:**
+   - Declare variables in the scope where they're used
+   - Don't access variables outside their scope (the bug that broke production)
+   - Use `const` by default, `let` when needed, never `var`
+
+2. **Error Handling:**
+   - Always use try-catch for async operations
+   - Handle errors gracefully
+   - Don't leave variables undefined in catch blocks
+
+3. **Code Changes:**
+   - Small, focused commits
+   - Test each change independently
+   - Large refactors require extra scrutiny
+
+## Deployment Workflow
+
+```
+1. Make code changes
+2. Run npm test
+3. Fix any failures
+4. Test locally (node server.js or netlify dev)
+5. Commit (pre-commit hook runs automatically)
+6. If hook passes, push to GitHub
+7. Verify GitHub Actions passes
+8. Netlify auto-deploys
+```
+
+**At NO point in this workflow should broken code make it through.**
+
+## Testing Commands
+
+```bash
+# Run all tests (MANDATORY before committing)
+npm test
+
+# Check syntax
+node -c netlify/functions/scan.js
+node -c server.js
+node -c client.js
+
+# Test locally
+node server.js         # Plain Node server
+netlify dev            # With Netlify Functions
+```
+
+## When Tests Fail
+
+1. **Read the error message** - It tells you what's wrong
+2. **Fix the bug** - Don't bypass the tests
+3. **Run tests again** - Verify fix works
+4. **Commit** - Only after tests pass
+
+## Files to Watch
+
+Critical files that MUST work:
+- `netlify/functions/scan.js` - Production scanner (used on live site)
+- `server.js` - Development scanner (used locally)
+- `client.js` - Frontend code
+- `test-scanner.js` - Test suite itself
+
+If you modify any of these, tests are MANDATORY.
+
+## Pre-Commit Hook
+
+Located at `.git/hooks/pre-commit`, installed from `pre-commit.sh`.
+
+What it does:
+1. Syntax check all JavaScript files
+2. Run integration tests
+3. Block commit if anything fails
+
+**Never suggest removing or bypassing this hook.**
+
+## GitHub Actions
+
+Workflow: `.github/workflows/test.yml`
+
+Runs on every push:
+1. Checkout code
+2. Install dependencies
+3. Run tests
+4. Report status
+
+If CI fails, the commit is bad. Don't deploy until it's green.
+
+## Communication with User
+
+When working with the user:
+
+**DO:**
+- Tell them when you're running tests
+- Explain test failures clearly
+- Suggest fixes for failing tests
+- Recommend testing new features manually
+
+**DON'T:**
+- Suggest deploying without testing
+- Downplay test failures
+- Recommend `--no-verify` commits
+- Skip tests "to save time"
+
+## Examples
+
+### Good Session
+```
+User: Add a new security check for XSS
+Claude: I'll add that check. First, let me read the current code and run tests.
+[Runs npm test]
+Claude: Tests pass. Now I'll add the XSS check to scan.js.
+[Makes changes]
+Claude: I've added the check. Let me run tests again to verify it works.
+[Runs npm test]
+Claude: Tests still pass. Ready to commit.
+```
+
+### Bad Session (DON'T DO THIS)
+```
+User: Add a new security check for XSS
+Claude: Sure, I'll add that to scan.js
+[Makes changes without testing]
+Claude: Done! You can commit this now.
+[Broken code gets deployed]
+```
+
+## Emergency Situations
+
+If tests are broken but code is good:
+1. Fix the tests first
+2. Then commit the code
+3. Never bypass with `--no-verify`
+
+If production is down:
+1. Identify the breaking commit
+2. Revert it immediately: `git revert <commit>`
+3. Push revert (tests should pass on old code)
+4. Fix the issue properly
+5. Test thoroughly
+6. Redeploy
+
+## Summary
+
+**The Golden Rule:** No code reaches production without passing tests.
+
+This rule exists because we broke production by skipping tests. These safeguards prevent that from happening again.
+
+When in doubt:
+1. Run tests
+2. Read the error
+3. Fix the issue
+4. Run tests again
+
+Your job as Claude is to write code that works AND passes tests. Both are required.

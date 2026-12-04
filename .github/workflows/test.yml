@@ -25,4 +25,4 @@ jobs:
       run: node test-scanner.js
 
     - name: Test syntax
-      run: node -c netlify/functions/scan.js && node -c server.js
+      run: node -c netlify/functions/scan.js && node -c server.js && node -c client.js && node -c results-logic.js

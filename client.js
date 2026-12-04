@@ -544,27 +544,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const whyDiv = document.createElement('div');
     whyDiv.className = 'why-care-section';
 
-    let message = '';
-    const hasExposedFiles = data.vulnerabilities.some(v => v.title.includes('Exposed Sensitive Files'));
-    const hasNoHttps = data.vulnerabilities.some(v => v.title.includes('No HTTPS'));
-    const hasCritical = data.summary.critical > 0;
-    const hasHigh = data.summary.high > 0;
-
-    if (hasExposedFiles) {
-      message = "🚨 Based on what we found, <strong>your passwords and secrets are public.</strong> Right now, anyone can download your .env file, API keys, or database credentials. This is like leaving your wallet on the sidewalk with a sign that says 'free money.'";
-    } else if (hasNoHttps) {
-      message = "⚠️ Based on what we found, <strong>everything your users type is visible.</strong> Passwords, credit cards, messages - it's all being sent in plain text. Anyone on the same WiFi can read it. This is illegal in many places and will get you sued.";
-    } else if (hasCritical) {
-      message = "🔥 Based on what we found, <strong>you have critical security holes.</strong> The kind that get you hacked, not 'maybe someday' but 'probably already happened.' Fix these immediately or take your site down.";
-    } else if (hasHigh) {
-      message = "⚠️ Based on what we found, <strong>your site is an easy target.</strong> You're missing basic protections that keep the script kiddies out. It's like leaving your front door unlocked in a bad neighborhood.";
-    } else if (data.summary.medium > 0) {
-      message = "⚡ Based on what we found, <strong>you're vulnerable to common attacks.</strong> Hackers could hijack your site, inject malicious code, or trick your users. Not good, but fixable.";
-    } else if (data.summary.low > 0) {
-      message = "✅ Based on what we found, <strong>you're mostly good!</strong> A few minor things to tighten up, but nothing urgent. You're better off than 90% of AI-built sites.";
-    } else {
-      message = "🎉 Based on what we found, <strong>nice work!</strong> We didn't find any obvious security issues. You're in good shape. (But this isn't a guarantee - consider a professional audit for anything important.)";
-    }
+    // Message wording lives in results-logic.js (tested in test-scanner.js)
+    const message = ResultsLogic.whyMessage(data);
 
     whyDiv.innerHTML = `
       <h3>Why should I care?</h3>
@@ -646,22 +627,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const summaryDiv = document.createElement('div');
     summaryDiv.className = 'summary';
 
-    let scoreClass = 'good';
-    let scoreText = 'Pretty Good';
-
-    if (summary.critical > 0) {
-      scoreClass = 'danger';
-      scoreText = 'Yikes';
-    } else if (summary.high > 0) {
-      scoreClass = 'danger';
-      scoreText = 'Not Great';
-    } else if (summary.medium > 0) {
-      scoreClass = 'warning';
-      scoreText = 'At Risk';
-    } else if (summary.low > 0) {
-      scoreClass = 'good';
-      scoreText = 'Could Be Better';
-    }
+    // Score and counts come from results-logic.js: safety-net tips and unfinished
+    // scans don't count as real problems.
+    const { scoreClass, scoreText } = ResultsLogic.scoreFor(data);
+    const c = ResultsLogic.counts(data);
 
     // Add scan metadata to prove we scanned
     const scanTime = data.scanMetadata ? `Scanned in ${(data.scanMetadata.duration / 1000).toFixed(2)}s` : '';
@@ -669,11 +638,12 @@ document.addEventListener('DOMContentLoaded', () => {
     summaryDiv.innerHTML = `
       <h3>Security Score</h3>
       <div class="score ${scoreClass}">${scoreText}</div>
-      <p>${summary.total} issue${summary.total === 1 ? '' : 's'} found</p>
-      ${summary.critical > 0 ? `<p style="color: #ff4444;">${summary.critical} critical</p>` : ''}
-      ${summary.high > 0 ? `<p style="color: #ff6666;">${summary.high} high</p>` : ''}
-      ${summary.medium > 0 ? `<p style="color: #ffaa00;">${summary.medium} medium</p>` : ''}
-      ${summary.low > 0 ? `<p style="color: #888;">${summary.low} low</p>` : ''}
+      <p>${c.issues} issue${c.issues === 1 ? '' : 's'} found</p>
+      ${c.critical > 0 ? `<p style="color: #ff4444;">${c.critical} critical</p>` : ''}
+      ${c.high > 0 ? `<p style="color: #ff6666;">${c.high} high</p>` : ''}
+      ${c.medium > 0 ? `<p style="color: #ffaa00;">${c.medium} medium</p>` : ''}
+      ${c.low > 0 ? `<p style="color: #888;">${c.low} low</p>` : ''}
+      ${c.tips > 0 ? `<p style="color: #888;">${c.tips} safety-net tip${c.tips === 1 ? '' : 's'}</p>` : ''}
       ${scanTime ? `<p style="color: #666; font-size: 0.85rem; margin-top: 0.5rem;">${scanTime}</p>` : ''}
     `;
 
@@ -696,18 +666,20 @@ document.addEventListener('DOMContentLoaded', () => {
           ? 'vulnerability info'
           : 'vulnerability';
 
-    card.className = severityClass;
+    card.className = vuln.category === 'hardening' ? 'vulnerability info' : severityClass;
+    const badgeText = vuln.category === 'hardening' ? 'safety net' : vuln.severity;
+    const badgeColor = vuln.category === 'hardening' ? '#666' : getSeverityColor(vuln.severity);
 
     const severityBadge = `<span style="
       display: inline-block;
       padding: 0.2rem 0.5rem;
-      background-color: ${getSeverityColor(vuln.severity)};
+      background-color: ${badgeColor};
       color: #fff;
       font-size: 0.8rem;
       font-weight: 700;
       text-transform: uppercase;
       margin-bottom: 0.5rem;
-    ">${vuln.severity}</span>`;
+    ">${badgeText}</span>`;
 
     card.innerHTML = `
       ${severityBadge}

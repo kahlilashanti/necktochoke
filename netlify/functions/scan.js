@@ -202,33 +202,68 @@ function makeRequest(url, path = '/') {
       }
     };
 
+    // Track where the request is so a timeout can say WHY it was slow
+    let phase = require('net').isIP(targetUrl.hostname.replace(/^\[|\]$/g, '')) ? 'connecting' : 'dns'; // IPs skip DNS
+
     const req = protocol.get(targetUrl.toString(), options, (res) => {
+      phase = 'downloading';
       let data = '';
 
-      res.on('data', (chunk) => {
-        data += chunk;
-        // Prevent massive responses
-        if (data.length > 100000) {
-          req.destroy();
-        }
-      });
-
-      res.on('end', () => {
+      // We only need the headers and the start of the page. Finish as soon as we have
+      // enough (or the response ends/aborts); destroying the request without resolving
+      // first used to hang the whole scan on any page over 100KB.
+      const finish = () => {
+        clearTimeout(deadline);
         resolve({
           statusCode: res.statusCode,
           headers: res.headers,
           body: data
         });
+      };
+
+      res.on('data', (chunk) => {
+        data += chunk;
+        // Prevent massive responses
+        if (data.length > 100000) {
+          finish();
+          req.destroy();
+        }
       });
+
+      res.on('end', finish);
+      res.on('close', finish);
+      res.on('error', () => {}); // errors from our own destroy() are expected
     });
 
+    // Hard overall limit: the idle timeout below never fires if a server keeps trickling data
+    const deadline = setTimeout(() => {
+      req.destroy();
+      const err = new Error('TIMEOUT');
+      err.phase = phase;
+      reject(err);
+    }, 10000);
+
     req.on('error', (error) => {
+      clearTimeout(deadline);
       reject(error);
     });
 
+    req.on('socket', (socket) => {
+      if (!socket.connecting) {
+        phase = 'waiting'; // reused connection
+        return;
+      }
+      socket.on('lookup', () => { phase = 'connecting'; });
+      socket.on('connect', () => { phase = targetUrl.protocol === 'https:' ? 'securing' : 'waiting'; });
+      socket.on('secureConnect', () => { phase = 'waiting'; });
+    });
+
     req.on('timeout', () => {
+      clearTimeout(deadline);
       req.destroy();
-      reject(new Error('TIMEOUT'));
+      const err = new Error('TIMEOUT');
+      err.phase = phase;
+      reject(err);
     });
   });
 }
@@ -245,41 +280,34 @@ function analyzeSiteContext(htmlBody) {
       hasPasswordFields: false,
       hasUserInput: false,
       hasEcommerce: false,
+      isSpaShell: false,
       isStatic: true
     };
   }
 
-  const htmlLower = htmlBody.toLowerCase();
+  const html = htmlBody.toLowerCase();
 
-  // Check for login/auth forms
-  const hasLoginForm = htmlLower.includes('type="password"') ||
-                       htmlLower.includes('login') ||
-                       htmlLower.includes('signin') ||
-                       htmlLower.includes('sign-in') ||
-                       htmlLower.includes('log in');
+  // Real signals only: actual form/input elements, not words that happen to appear in the page
+  const hasForms = /<form[\s>]/.test(html);
+  const hasPasswordFields = /<input\b[^>]*\btype\s*=\s*["']?password/.test(html);
 
-  // Check for any forms at all
-  const hasForms = htmlLower.includes('<form');
+  // Text-entry elements (ignores hidden fields, buttons, checkboxes, radios)
+  const hasUserInput = /<textarea[\s>]/.test(html) ||
+                       html.includes('contenteditable') ||
+                       /<input\b(?![^>]*\btype\s*=\s*["']?(?:hidden|submit|button|checkbox|radio|image)\b)[^>]*>/.test(html);
 
-  // Check for password fields
-  const hasPasswordFields = htmlLower.includes('type="password"');
+  // Login: a password field, or a link/form pointing at a login page
+  const hasLoginForm = hasPasswordFields ||
+                       /(?:href|action)\s*=\s*["'][^"']*\/(?:login|signin|sign-in|log-in)\b/.test(html);
 
-  // Check for user input areas (comments, posts, search)
-  const hasUserInput = htmlLower.includes('<textarea') ||
-                       htmlLower.includes('type="text"') ||
-                       htmlLower.includes('comment') ||
-                       htmlLower.includes('search');
+  // E-commerce: cart/checkout links or buttons, not the word "price"
+  const hasEcommerce = /add[\s-]to[\s-]cart|buy now/.test(html) ||
+                       /(?:href|action)\s*=\s*["'][^"']*\/(?:cart|checkout)\b/.test(html);
 
-  // Check for e-commerce indicators
-  const hasEcommerce = htmlLower.includes('cart') ||
-                       htmlLower.includes('checkout') ||
-                       htmlLower.includes('add to cart') ||
-                       htmlLower.includes('buy now') ||
-                       htmlLower.includes('price') ||
-                       htmlLower.includes('payment');
+  // JS-rendered apps ship an empty shell, so we can't see their forms. Don't assume "static".
+  const isSpaShell = /<div[^>]+\bid\s*=\s*["'](?:root|app|__next|__nuxt)["']/.test(html);
 
-  // Determine if it's likely a static site
-  const isStatic = !hasForms && !hasUserInput;
+  const isStatic = !hasForms && !hasUserInput && !isSpaShell;
 
   return {
     hasLoginForm,
@@ -287,8 +315,51 @@ function analyzeSiteContext(htmlBody) {
     hasPasswordFields,
     hasUserInput,
     hasEcommerce,
+    isSpaShell,
     isStatic
   };
+}
+
+/**
+ * Explain WHY a site was too slow, based on where the request stalled.
+ */
+function explainSlowSite(url, phase) {
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch (e) {}
+
+  const sleepyHosts = ['onrender.com', 'herokuapp.com', 'fly.dev', 'railway.app', 'repl.co', 'replit.app', 'glitch.me', 'streamlit.app', 'hf.space'];
+  const sleepyHost = sleepyHosts.find(h => host.endsWith(h));
+
+  const causes = {
+    dns: {
+      what: 'We could not even find your site\'s address within 10 seconds. That points to a DNS problem: a domain that was just set up or changed, a slow DNS provider, or a typo in the records.',
+      fix: 'Check your domain\'s DNS records with your registrar or host. If you changed them recently, give it up to a few hours to settle.'
+    },
+    connecting: {
+      what: 'We found your site\'s address but could not connect to the server. It may be down, overloaded, or refusing connections from outside.',
+      fix: 'Check that your server or hosting plan is running and that nothing (a firewall, for example) is blocking visitors.'
+    },
+    securing: {
+      what: 'We reached your server, but the secure (HTTPS) handshake stalled. This is often a certificate or hosting configuration problem.',
+      fix: 'Check your SSL certificate is valid and renewed, and that your host finished setting up HTTPS for this domain.'
+    },
+    waiting: {
+      what: 'We connected to your server, but it never answered. Usual causes: a free hosting plan that puts your site to sleep when nobody visits (and takes a while to wake up), a homepage that waits on a slow database or backend, or a server that blocks automated visitors like this scanner.',
+      fix: 'Open your site yourself and see how long it takes. If it is slow on a first visit but fast after, your host is sleeping your app: a paid plan or a keep-alive ping fixes that. If it is always slow, ask your AI tool: "My homepage takes over 10 seconds to respond. Help me find out why."'
+    },
+    downloading: {
+      what: 'Your server started answering but did not finish sending the page in time. The page may be very heavy, or the server is struggling under load.',
+      fix: 'Compress your images and assets, and check your server is not overloaded. Ask your AI tool: "How do I make my homepage smaller and faster?"'
+    }
+  };
+
+  const c = causes[phase] || causes.waiting;
+  let description = 'We could not finish scanning because your site did not respond within 10 seconds. ' + c.what;
+  if (sleepyHost) {
+    description += ' Your site is on ' + sleepyHost + ', whose free plans often sleep when idle. Our visit probably woke it up, so try the scan again in a minute.';
+  }
+  description += ' This is a speed problem, not a security hole, but visitors will give up long before 10 seconds, and we could not check the rest.';
+  return { description, recommendation: c.fix };
 }
 
 /**
@@ -462,11 +533,18 @@ async function checkSecurityHeaders(url) {
         if (hasUnsafeEval) issues.push("'unsafe-eval' (allows eval() and similar dangerous functions)");
         if (hasWildcard) issues.push("wildcard (*) sources (allows loading from anywhere)");
 
+        // A loose CSP is a weakened safety net, not an open door. Rank it by whether
+        // the site even has a way for attackers to inject code (same logic as a missing CSP).
+        const weakCspSeverity = siteContext.isStatic ? 'low' : 'medium';
+        const weakCspNote = siteContext.isStatic
+          ? ' Your site looks static (no forms or user input), so there is little for an attacker to inject into - low priority.'
+          : ' We saw forms or user input on your site, so this is worth tightening when you have time.';
+
         vulnerabilities.push({
-          severity: 'medium',
+          severity: weakCspSeverity,
           title: 'Weak Content Security Policy',
-          description: `You have a CSP header, but it's too permissive. Your policy includes: ${issues.join(', ')}. This defeats much of the security benefit. It's like installing a state-of-the-art alarm system but setting the code to "1234" and telling everyone what it is.`,
-          recommendation: `Tighten your CSP by removing unsafe directives. Replace 'unsafe-inline' with nonces or hashes. Remove 'unsafe-eval' entirely if possible. Replace wildcards with specific trusted domains. Copy your current CSP header value and paste it into ChatGPT/Claude with: "This CSP is too permissive, make it stricter without breaking my site."`
+          description: `You have a CSP header, but it's on the loose side. Your policy includes: ${issues.join(', ')}. A CSP is a safety net, not a lock on the door: it only matters if an attacker finds some other way to slip code into your pages, and a loose one gives that code more room to run.${weakCspNote}`,
+          recommendation: `This is common, and many sites need these settings for their framework or analytics, so tighten it only if it won't break anything. If you want to: replace 'unsafe-inline' with nonces or hashes, drop 'unsafe-eval', and replace wildcards with specific trusted domains. Ask your AI tool: "Can my CSP be stricter without breaking my site?"`
         });
       }
     }
@@ -492,10 +570,12 @@ async function checkSecurityHeaders(url) {
     // Check for permissive CORS
     const corsHeader = headers['access-control-allow-origin'];
     if (corsHeader === '*') {
+      // "*" is normal for public static content (many hosts add it). It only matters
+      // when there is an API or logged-in data behind it.
       vulnerabilities.push({
-        severity: 'high',
+        severity: siteContext.isStatic ? 'low' : 'medium',
         title: 'Permissive CORS Policy',
-        description: `Your site allows requests from ANY domain (Access-Control-Allow-Origin: *). This is a huge security risk if you have any API endpoints or sensitive data. Any website can make requests to your backend and steal user data. This is especially common in AI-generated code that just copies CORS examples without understanding them.`,
+        description: `Your site allows requests from ANY domain (Access-Control-Allow-Origin: *). For a public page that's often fine. It becomes a problem if you have API endpoints or logged-in data, because any website could then make requests to your backend on your users' behalf.${siteContext.isStatic ? ' Your site looks static, so this is low priority.' : ' We saw forms or a JavaScript app, so check what your API allows.'} This is common in AI-generated code that copies CORS examples without understanding them.`,
         recommendation: `Change your CORS policy to only allow specific trusted domains. Instead of "*", use your actual domain like "https://yoursite.com". If you're using Netlify/Vercel, check your API route configuration. Ask your AI tool: "My CORS is set to * which is insecure, change it to only allow my domain."`
       });
     }
@@ -503,11 +583,12 @@ async function checkSecurityHeaders(url) {
   } catch (error) {
     // If the site timed out, report it as a performance/availability issue
     if (error.message === 'TIMEOUT') {
+      const why = explainSlowSite(url, error.phase);
       vulnerabilities.push({
-        severity: 'high',
+        severity: 'info',
         title: 'Site Took Too Long to Load',
-        description: 'Wow. Your site took more than 10 seconds to respond. This is way too slow. Research shows 53% of mobile users abandon sites that take longer than 3 seconds to load. At 10+ seconds, you\'ve lost almost everyone. Google recommends sites load in under 2.5 seconds for good performance.',
-        recommendation: 'Optimize your server response time, enable caching, use a CDN, compress your assets, and reduce server-side processing time. Slow sites hurt SEO rankings, user experience, and conversion rates.'
+        description: why.description,
+        recommendation: why.recommendation
       });
     } else {
       vulnerabilities.push({
@@ -548,7 +629,7 @@ async function checkAIBuilderRisks(url) {
     const response = results[i];
     if (response && response.statusCode === 200 && response.body && response.body.includes('"sources"')) {
       vulnerabilities.push({
-        severity: 'medium',
+        severity: 'low',
         title: 'Exposed Source Map Files',
         description: `Your JavaScript source maps are publicly accessible (${mapFiles[i]}). These files reveal your original source code, including comments, variable names, and potentially API endpoints or logic you wanted to keep private. Most AI code generators include these by default for debugging, but they shouldn't be in production.`,
         recommendation: `Remove .map files from production builds. If you're using Vite, set "sourcemap: false" in production. For webpack, remove "devtool" in prod config. For Netlify/Vercel, add a build script that deletes *.map files. Ask your AI tool: "Remove source maps from my production build."`
@@ -572,20 +653,31 @@ async function checkAIBuilderRisks(url) {
     if (response && response.statusCode === 200 && response.body) {
       const body = response.body;
 
-      let foundKey = false;
-      for (const pattern of apiKeyPatterns) {
-        if (pattern.test(body)) {
-          foundKey = true;
-          break;
-        }
+      // Tier by how sure we are the key is secret:
+      //  - OpenAI / AWS keys are never meant to be public -> critical
+      //  - generic "api_key"/"secret" assignments might be public IDs -> high
+      //  - Google keys (AIza...) are often public by design (Maps, Firebase) -> medium
+      const isDefinitelySecret = [apiKeyPatterns[3], apiKeyPatterns[5]].some(re => re.test(body));
+      const isGenericSecret = [apiKeyPatterns[0], apiKeyPatterns[1], apiKeyPatterns[2]].some(re => re.test(body));
+      const isGoogleKey = apiKeyPatterns[4].test(body);
+      const foundKey = isDefinitelySecret || isGenericSecret || isGoogleKey;
+
+      if (foundKey && !isDefinitelySecret && !isGenericSecret) {
+        vulnerabilities.push({
+          severity: 'medium',
+          title: 'Google API Key in JavaScript',
+          description: `We found a Google API key in your JavaScript (${jsFiles[i]}). Some Google keys (Maps, Firebase) are meant to be public, so this may be fine. It's only a problem if the key is unrestricted, because then anyone can use it and run up your bill.`,
+          recommendation: `In the Google Cloud console, open the key and restrict it to your website's domain and only the APIs you use. If it is a Firebase web key, that is normal, but make sure your Firebase security rules are locked down. Ask your AI tool: "Is this Google API key safe to be public, and how do I restrict it?"`
+        });
+        break;
       }
 
       if (foundKey) {
         vulnerabilities.push({
-          severity: 'critical',
+          severity: isDefinitelySecret ? 'critical' : 'high',
           title: 'Hardcoded API Keys in JavaScript',
-          description: `We found what looks like hardcoded API keys in your JavaScript files (${jsFiles[i]}). This is EXTREMELY common in AI-generated code because ChatGPT/Claude don't know you're deploying to production. Anyone can view your JavaScript, extract these keys, and rack up charges on your API accounts or access your backend. This is probably the #1 way AI-built apps get hacked.`,
-          recommendation: `URGENT: Rotate those API keys immediately (they're already compromised). Move all API keys to environment variables on the server-side. Never put API keys in client-side JavaScript. Use a backend API route that holds the keys securely. Ask your AI tool: "My API keys are exposed in client JavaScript, move them to server-side environment variables."`
+          description: `We found what looks like ${isDefinitelySecret ? 'a secret API key' : 'an API key or secret'} in your JavaScript files (${jsFiles[i]}). This is common in AI-generated code because ChatGPT/Claude don't know you're deploying to production. Anyone can view your JavaScript, copy the key, and rack up charges on your API accounts or reach your backend.${isDefinitelySecret ? '' : ' We can\'t be sure it is secret (some keys are meant to be public), so check what it unlocks.'}`,
+          recommendation: `${isDefinitelySecret ? 'URGENT: Rotate that key now, since anyone can already see it. ' : 'If it is a private key, rotate it. '}Move all API keys to environment variables on the server-side. Never put API keys in client-side JavaScript. Use a backend API route that holds the keys securely. Ask your AI tool: "My API keys are exposed in client JavaScript, move them to server-side environment variables."`
         });
         break; // Only flag once
       }
@@ -873,6 +965,31 @@ async function maybeCheckQuantumReady(url, enabled) {
 }
 
 /**
+ * Findings that are extra safety nets (defense in depth), not open doors.
+ * The UI uses this so hardening tips don't read like active threats.
+ */
+const INCOMPLETE_TITLES = new Set(['Site Took Too Long to Load', 'Could Not Connect']);
+
+const HARDENING_TITLES = new Set([
+  'Missing HSTS Header',
+  'HSTS Max-Age Too Short',
+  'Missing X-Frame-Options',
+  'Missing X-Content-Type-Options',
+  'Missing Content Security Policy',
+  'Weak Content Security Policy',
+  'Server Information Exposure'
+]);
+
+function tagCategories(vulnerabilities) {
+  vulnerabilities.forEach(v => {
+    v.category = HARDENING_TITLES.has(v.title) ? 'hardening'
+      : INCOMPLETE_TITLES.has(v.title) ? 'incomplete'
+      : 'exposure';
+  });
+  return vulnerabilities;
+}
+
+/**
  * Main security scan function
  */
 async function scanUrl(url, options = {}) {
@@ -906,6 +1023,8 @@ async function scanUrl(url, options = {}) {
     if (quantum) results.quantum = quantum;
   }
 
+  tagCategories(results.vulnerabilities);
+
   // Calculate summary
   const critical = results.vulnerabilities.filter(v => v.severity === 'critical').length;
   const high = results.vulnerabilities.filter(v => v.severity === 'high').length;
@@ -934,6 +1053,10 @@ async function scanUrl(url, options = {}) {
 // Exported for tests
 exports.checkQuantumReady = checkQuantumReady;
 exports.maybeCheckQuantumReady = maybeCheckQuantumReady;
+exports.tagCategories = tagCategories;
+exports.analyzeSiteContext = analyzeSiteContext;
+exports.explainSlowSite = explainSlowSite;
+exports.makeRequest = makeRequest;
 
 /**
  * Netlify Function Handler

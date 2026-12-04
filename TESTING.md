@@ -21,12 +21,14 @@ That's it. If tests pass, you're good to deploy. If they fail, fix it before com
 
 ### Integration Tests (`test-scanner.js`)
 
-Tests the actual scanner function with real requests:
+Tests the scanner (38 tests). Only the first one touches the network (it scans example.com); everything else is offline:
 
-1. **Valid HTTPS URL** - Scanner successfully scans a real site
-2. **HTTP URL rejection** - Rejects non-HTTPS URLs with proper error
-3. **Missing URL** - Handles bad input gracefully
-4. **Method validation** - Only allows POST requests
+1. **Handler basics** - valid HTTPS URL, HTTP rejection, missing URL, POST-only
+2. **Quantum-ready check** - mocked `fetch`: pass, fail, bugs, no token, timeout, 429, bad response, and toggle off/missing means fetch is never called
+3. **Site detection** - static vs forms vs JS app shell vs login
+4. **Slow-site explanations** - each stalled phase and sleeping free hosts
+5. **Categories, score, counts and messages** (`results-logic.js`) - safety-net tips don't read as threats; unfinished scans aren't "Pretty Good"
+6. **Large pages** - a 700KB page and an endless stream against local servers must return, not hang
 
 ### Syntax Checks
 
@@ -34,6 +36,7 @@ Pre-commit hook checks JavaScript syntax:
 - `netlify/functions/scan.js` - Production scanner
 - `server.js` - Local development server
 - `client.js` - Frontend code
+- `results-logic.js` - Score and message logic
 
 Catches obvious errors like:
 - Duplicate variable declarations

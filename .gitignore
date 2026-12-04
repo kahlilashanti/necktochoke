@@ -7,12 +7,8 @@ node_modules/
 .cache
 
 # Internal docs (keep private)
-DISTRIBUTION.md
-SOCIAL_COPY.md
 CHANGELOG.md
 CONTEXT.md
 DEPLOY.md
 README.md
 ANALYTICS.md
-LAUNCH_LOG.md
-FIRST_2_HOURS.md

@@ -585,9 +585,75 @@ async function checkExposedFiles(url) {
 }
 
 /**
+ * Future-proof (quantum-ready) check (informational only, never scored).
+ * Asks Cloudflare Radar whether the host negotiates post-quantum TLS.
+ * Fails soft: any problem returns null and the scan carries on.
+ */
+async function checkQuantumReady(url) {
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  if (!token) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+
+  try {
+    const hostname = new URL(url).hostname;
+    const response = await fetch(
+      'https://api.cloudflare.com/client/v4/radar/post_quantum/tls/support?host=' + encodeURIComponent(hostname),
+      { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }
+    );
+    if (response.status !== 200) return null;
+
+    const data = await response.json();
+    if (!data || data.success !== true || !data.result || typeof data.result.pq !== 'boolean') return null;
+
+    const { pq, bugs } = data.result;
+    const hasBugs = !!bugs && Object.values(bugs).some(v => v === true);
+
+    if (hasBugs) {
+      return {
+        status: 'bugs',
+        severity: 'info',
+        title: 'Your site trips over the newer lock.',
+        description: 'Some visitors\' browsers may fail to connect.',
+        recommendation: 'Ask your host or AI tool to check your TLS settings.'
+      };
+    }
+    if (pq) {
+      return {
+        status: 'pass',
+        severity: 'info',
+        title: 'Your site is future-proof.',
+        description: 'It already uses the newer lock, built to hold up against quantum computers. Even if someone records your visitors\' traffic today, it\'s designed to stay protected later.'
+      };
+    }
+    return {
+      status: 'fail',
+      severity: 'info',
+      title: 'Your site isn\'t future-proof yet.',
+      description: 'Today you\'re fine. But someone could record your visitors\' traffic now and try to unlock it years from now with a quantum computer, like mailing a postcard in a code that will one day be easy to crack.',
+      recommendation: 'Most hosts turn this on for you. Ask your AI tool: \'Is my hosting platform using post-quantum TLS (X25519MLKEM768)? How do I enable it?\' If you\'re behind Cloudflare, it\'s usually already on.'
+    };
+  } catch (error) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Runs the quantum check only when the user switched it on.
+ * When off, no request is made to Cloudflare.
+ */
+async function maybeCheckQuantumReady(url, enabled) {
+  if (enabled !== true) return null;
+  return checkQuantumReady(url);
+}
+
+/**
  * Main security scan function
  */
-async function scanUrl(url) {
+async function scanUrl(url, options = {}) {
   console.log(`Scanning: ${url}`);
 
   const scanStartTime = Date.now();
@@ -609,9 +675,13 @@ async function scanUrl(url) {
     results.vulnerabilities = headerVulns;
   } else {
     // Site is responsive - continue with other checks
-    const fileVulns = await checkExposedFiles(url);
-    const aiBuilderVulns = await checkAIBuilderRisks(url);
+    const [fileVulns, aiBuilderVulns, quantum] = await Promise.all([
+      checkExposedFiles(url),
+      checkAIBuilderRisks(url),
+      maybeCheckQuantumReady(url, options.quantum)
+    ]);
     results.vulnerabilities = [...headerVulns, ...fileVulns, ...aiBuilderVulns];
+    if (quantum) results.quantum = quantum;
   }
 
   // Calculate summary
@@ -680,7 +750,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/scan') {
     try {
       const body = await getRequestBody(req);
-      const { url, type } = body;
+      const { url, type, quantum } = body;
 
       if (!url) {
         res.writeHead(400, {
@@ -705,7 +775,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Run the scan
-      const results = await scanUrl(validatedUrl);
+      const results = await scanUrl(validatedUrl, { quantum: quantum === true });
 
       res.writeHead(200, {
         'Content-Type': 'application/json',

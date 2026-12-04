@@ -209,24 +209,42 @@ function makeRequest(url, path = '/') {
       phase = 'downloading';
       let data = '';
 
-      res.on('data', (chunk) => {
-        data += chunk;
-        // Prevent massive responses
-        if (data.length > 100000) {
-          req.destroy();
-        }
-      });
-
-      res.on('end', () => {
+      // We only need the headers and the start of the page. Finish as soon as we have
+      // enough (or the response ends/aborts); destroying the request without resolving
+      // first used to hang the whole scan on any page over 100KB.
+      const finish = () => {
+        clearTimeout(deadline);
         resolve({
           statusCode: res.statusCode,
           headers: res.headers,
           body: data
         });
+      };
+
+      res.on('data', (chunk) => {
+        data += chunk;
+        // Prevent massive responses
+        if (data.length > 100000) {
+          finish();
+          req.destroy();
+        }
       });
+
+      res.on('end', finish);
+      res.on('close', finish);
+      res.on('error', () => {}); // errors from our own destroy() are expected
     });
 
+    // Hard overall limit: the idle timeout below never fires if a server keeps trickling data
+    const deadline = setTimeout(() => {
+      req.destroy();
+      const err = new Error('TIMEOUT');
+      err.phase = phase;
+      reject(err);
+    }, 10000);
+
     req.on('error', (error) => {
+      clearTimeout(deadline);
       reject(error);
     });
 
@@ -241,6 +259,7 @@ function makeRequest(url, path = '/') {
     });
 
     req.on('timeout', () => {
+      clearTimeout(deadline);
       req.destroy();
       const err = new Error('TIMEOUT');
       err.phase = phase;
@@ -1037,6 +1056,7 @@ exports.maybeCheckQuantumReady = maybeCheckQuantumReady;
 exports.tagCategories = tagCategories;
 exports.analyzeSiteContext = analyzeSiteContext;
 exports.explainSlowSite = explainSlowSite;
+exports.makeRequest = makeRequest;
 
 /**
  * Netlify Function Handler

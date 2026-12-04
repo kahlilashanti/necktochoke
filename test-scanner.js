@@ -58,7 +58,7 @@ const tests = [
  * Quantum-ready check tests - fully offline (global.fetch is mocked)
  */
 async function runQuantumTests() {
-  const { checkQuantumReady, maybeCheckQuantumReady, tagCategories, analyzeSiteContext, explainSlowSite } = require('./netlify/functions/scan.js');
+  const { checkQuantumReady, maybeCheckQuantumReady, tagCategories, analyzeSiteContext, explainSlowSite, makeRequest } = require('./netlify/functions/scan.js');
   const ResultsLogic = require('./results-logic.js');
   const realFetch = global.fetch;
   const realToken = process.env.CLOUDFLARE_API_TOKEN;
@@ -129,6 +129,22 @@ async function runQuantumTests() {
   logic('Message: unfinished scan says so', () => ResultsLogic.whyMessage({ vulnerabilities: [V('info', 'incomplete', 'Site Took Too Long to Load')] }), r => /couldn't finish scanning/.test(r));
   logic('Message: exposed files still alarm', () => ResultsLogic.whyMessage({ vulnerabilities: [V('critical', 'exposure', 'Exposed Sensitive Files')] }), r => /secrets are public/.test(r));
 
+  // Regression: a page bigger than the 100KB cap used to hang the scan forever.
+  // Local servers only, so this stays offline.
+  const http = require('http');
+  const bigServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html', 'X-Test': 'yes' });
+    if (req.url === '/endless') { const t = setInterval(() => res.write('x'.repeat(50000)), 5); res.on('close', () => clearInterval(t)); }
+    else res.end('<html>' + 'a'.repeat(700000) + '</html>');
+  });
+  await new Promise(r => bigServer.listen(0, '127.0.0.1', r));
+  const bigUrl = `http://127.0.0.1:${bigServer.address().port}`;
+  const within = (ms, p) => Promise.race([p, new Promise(r => setTimeout(() => r('HUNG'), ms))]);
+  logic('Large page: 700KB homepage returns instead of hanging',
+    () => within(3000, makeRequest(bigUrl, '/')), r => r !== 'HUNG' && r.statusCode === 200 && r.headers['x-test'] === 'yes' && r.body.length >= 100000 && r.body.length < 700000);
+  logic('Large page: endless stream is cut off instead of hanging',
+    () => within(3000, makeRequest(bigUrl, '/endless')), r => r !== 'HUNG' && r.statusCode === 200 && r.body.length >= 100000);
+
   for (const c of cases) {
     process.stdout.write(`Testing: ${c.name}... `);
     global.fetch = c.fetch;
@@ -144,6 +160,7 @@ async function runQuantumTests() {
     }
   }
 
+  bigServer.close();
   global.fetch = realFetch;
   if (realToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
   else process.env.CLOUDFLARE_API_TOKEN = realToken;

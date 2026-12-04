@@ -846,14 +846,14 @@ async function checkQuantumReady(url) {
         status: 'pass',
         severity: 'info',
         title: 'Your site is future-proof.',
-        description: 'It already uses the newer lock. Even if someone records your visitors\' traffic today, quantum computers won\'t be able to open it later.'
+        description: 'It already uses the newer lock, built to hold up against quantum computers. Even if someone records your visitors\' traffic today, it\'s designed to stay protected later.'
       };
     }
     return {
       status: 'fail',
       severity: 'info',
       title: 'Your site isn\'t future-proof yet.',
-      description: 'Today you\'re fine. But someone could record your visitors\' traffic now and unlock it years from now with a quantum computer, like mailing a postcard in a code that will one day be easy to crack.',
+      description: 'Today you\'re fine. But someone could record your visitors\' traffic now and try to unlock it years from now with a quantum computer, like mailing a postcard in a code that will one day be easy to crack.',
       recommendation: 'Most hosts turn this on for you. Ask your AI tool: \'Is my hosting platform using post-quantum TLS (X25519MLKEM768)? How do I enable it?\' If you\'re behind Cloudflare, it\'s usually already on.'
     };
   } catch (error) {

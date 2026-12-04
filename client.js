@@ -384,7 +384,8 @@ document.addEventListener('DOMContentLoaded', () => {
             },
             body: JSON.stringify({
               url: url,
-              type: optionType
+              type: optionType,
+              quantum: !!(card.querySelector('.quantum-toggle') && card.querySelector('.quantum-toggle').checked)
             })
           });
 
@@ -724,7 +725,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function createQuantumLine(quantum) {
     const line = document.createElement('div');
-    line.className = quantum.status === 'pass' ? 'vulnerability success' : 'vulnerability info';
+    line.className = quantum.status === 'pass'
+      ? 'vulnerability success quantum-card pass'
+      : 'vulnerability info quantum-card';
     line.innerHTML = `
       <h4>${escapeHtml(quantum.title)}</h4>
       <p>${escapeHtml(quantum.description)}</p>

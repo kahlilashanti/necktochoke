@@ -58,7 +58,7 @@ const tests = [
  * Quantum-ready check tests - fully offline (global.fetch is mocked)
  */
 async function runQuantumTests() {
-  const { checkQuantumReady } = require('./netlify/functions/scan.js');
+  const { checkQuantumReady, maybeCheckQuantumReady } = require('./netlify/functions/scan.js');
   const realFetch = global.fetch;
   const realToken = process.env.CLOUDFLARE_API_TOKEN;
   let passed = 0;
@@ -66,7 +66,7 @@ async function runQuantumTests() {
 
   const ok = (status, body) => async () => ({ status, json: async () => body });
   const cases = [
-    { name: 'Quantum: pq true', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: true, kex: 4588, kexName: 'X25519MLKEM768' } }), check: r => r && r.status === 'pass' && r.severity === 'info' && r.title === 'Quantum-ready connection' },
+    { name: 'Quantum: pq true', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: true, kex: 4588, kexName: 'X25519MLKEM768' } }), check: r => r && r.status === 'pass' && r.severity === 'info' && r.title === 'Your site is future-proof.' },
     { name: 'Quantum: pq false', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: false, kex: 29, kexName: 'X25519' } }), check: r => r && r.status === 'fail' && r.severity === 'info' && r.recommendation },
     { name: 'Quantum: bugs set', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: false, bugs: { hrrFailure: true } } }), check: r => r && r.status === 'bugs' && r.severity === 'info' },
     { name: 'Quantum: no token (no fetch call)', token: undefined, fetch: async () => { throw new Error('fetch must not be called'); }, check: r => r === null },
@@ -76,13 +76,20 @@ async function runQuantumTests() {
     { name: 'Quantum: bad JSON', token: 'test-token', fetch: async () => ({ status: 200, json: async () => { throw new Error('bad json'); } }), check: r => r === null }
   ];
 
+  // Toggle off / not provided: fetch must never be called, even with a token set
+  cases.push(
+    { name: 'Quantum: toggle off (no fetch call)', token: 'test-token', fetch: async () => { throw new Error('fetch must not be called'); }, run: () => maybeCheckQuantumReady('https://example.com/', false), check: r => r === null },
+    { name: 'Quantum: toggle missing (no fetch call)', token: 'test-token', fetch: async () => { throw new Error('fetch must not be called'); }, run: () => maybeCheckQuantumReady('https://example.com/', undefined), check: r => r === null },
+    { name: 'Quantum: toggle on (pass)', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: true } }), run: () => maybeCheckQuantumReady('https://example.com/', true), check: r => r && r.status === 'pass' }
+  );
+
   for (const c of cases) {
     process.stdout.write(`Testing: ${c.name}... `);
     global.fetch = c.fetch;
     if (c.token === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
     else process.env.CLOUDFLARE_API_TOKEN = c.token;
     try {
-      const result = await checkQuantumReady('https://example.com/');
+      const result = await (c.run ? c.run() : checkQuantumReady('https://example.com/'));
       if (c.check(result)) { console.log('✅ PASSED'); passed++; }
       else { console.log('❌ FAILED (unexpected result)'); failed++; }
     } catch (error) {

@@ -78,7 +78,7 @@
     <div class="safety-notice" id="safetyNotice">
       <h3>Yes, it's safe.</h3>
       <p><strong>This scanner only reads publicly available information from your site.</strong> We don't store your data, we don't modify anything, and we don't hack. Think of it like a security-conscious friend checking if you left your front door unlocked.</p>
-      <p>One thing we do share: your site's hostname (like yourapp.com) is checked with Cloudflare to see if it uses quantum-safe encryption.</p>
+      <p>If you leave the "future-proof" switch on, your site's hostname (like yourapp.com) is checked with Cloudflare. Switch it off and nothing is sent to Cloudflare.</p>
       <p>Your link is safe to share here. We're developers who've seen AI mislead good people, and we're here to help.</p>
       <button class="close-notice" id="closeNotice">Got it</button>
     </div>
@@ -108,6 +108,12 @@
               autocomplete="off"
             >
             <div class="url-error"></div>
+            <label class="quantum-toggle-row">
+              <input type="checkbox" class="quantum-toggle" checked>
+              <span class="quantum-switch" aria-hidden="true"></span>
+              <span class="quantum-toggle-label">Also check if my site is future-proof</span>
+            </label>
+            <p class="quantum-toggle-help">Checks if your site uses the newer, stronger lock that stays safe when quantum computers arrive. Most people have never heard of this, and that's fine.</p>
             <button class="scan-button" disabled>Scan It</button>
           </div>
         </div>
@@ -126,6 +132,12 @@
               autocomplete="off"
             >
             <div class="url-error"></div>
+            <label class="quantum-toggle-row">
+              <input type="checkbox" class="quantum-toggle" checked>
+              <span class="quantum-switch" aria-hidden="true"></span>
+              <span class="quantum-toggle-label">Also check if my site is future-proof</span>
+            </label>
+            <p class="quantum-toggle-help">Checks if your site uses the newer, stronger lock that stays safe when quantum computers arrive. Most people have never heard of this, and that's fine.</p>
             <button class="scan-button" disabled>Scan It</button>
           </div>
         </div>

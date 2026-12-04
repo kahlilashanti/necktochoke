@@ -807,7 +807,7 @@ async function checkExposedFiles(url) {
 }
 
 /**
- * Quantum-ready check (informational only, never scored).
+ * Future-proof (quantum-ready) check (informational only, never scored).
  * Asks Cloudflare Radar whether the host negotiates post-quantum TLS.
  * Fails soft: any problem returns null and the scan carries on.
  */
@@ -836,8 +836,8 @@ async function checkQuantumReady(url) {
       return {
         status: 'bugs',
         severity: 'info',
-        title: 'Trouble with the new encryption',
-        description: 'Your server stumbles on the new encryption. Some visitors\' browsers may fail to connect.',
+        title: 'Your site trips over the newer lock.',
+        description: 'Some visitors\' browsers may fail to connect.',
         recommendation: 'Ask your host or AI tool to check your TLS settings.'
       };
     }
@@ -845,15 +845,15 @@ async function checkQuantumReady(url) {
       return {
         status: 'pass',
         severity: 'info',
-        title: 'Quantum-ready connection',
-        description: 'Your site already uses the new kind of encryption designed to stay safe even against future quantum computers. Nothing to do here.'
+        title: 'Your site is future-proof.',
+        description: 'It already uses the newer lock. Even if someone records your visitors\' traffic today, quantum computers won\'t be able to open it later.'
       };
     }
     return {
       status: 'fail',
       severity: 'info',
-      title: 'Not quantum-ready yet',
-      description: 'Your site still uses older encryption only. Today that\'s fine. But attackers can record encrypted traffic now and unlock it later once quantum computers exist. It\'s like mailing a postcard in a code that will one day be easy to crack.',
+      title: 'Your site isn\'t future-proof yet.',
+      description: 'Today you\'re fine. But someone could record your visitors\' traffic now and unlock it years from now with a quantum computer, like mailing a postcard in a code that will one day be easy to crack.',
       recommendation: 'Most hosts turn this on for you. Ask your AI tool: \'Is my hosting platform using post-quantum TLS (X25519MLKEM768)? How do I enable it?\' If you\'re behind Cloudflare, it\'s usually already on.'
     };
   } catch (error) {
@@ -864,9 +864,18 @@ async function checkQuantumReady(url) {
 }
 
 /**
+ * Runs the quantum check only when the user switched it on.
+ * When off, no request is made to Cloudflare.
+ */
+async function maybeCheckQuantumReady(url, enabled) {
+  if (enabled !== true) return null;
+  return checkQuantumReady(url);
+}
+
+/**
  * Main security scan function
  */
-async function scanUrl(url) {
+async function scanUrl(url, options = {}) {
   console.log(`Scanning: ${url}`);
 
   const scanStartTime = Date.now();
@@ -891,7 +900,7 @@ async function scanUrl(url) {
     const [fileVulns, aiBuilderVulns, quantum] = await Promise.all([
       checkExposedFiles(url),
       checkAIBuilderRisks(url),
-      checkQuantumReady(url)
+      maybeCheckQuantumReady(url, options.quantum)
     ]);
     results.vulnerabilities = [...headerVulns, ...fileVulns, ...aiBuilderVulns];
     if (quantum) results.quantum = quantum;
@@ -924,6 +933,7 @@ async function scanUrl(url) {
 
 // Exported for tests
 exports.checkQuantumReady = checkQuantumReady;
+exports.maybeCheckQuantumReady = maybeCheckQuantumReady;
 
 /**
  * Netlify Function Handler
@@ -970,7 +980,7 @@ exports.handler = async (event, context) => {
 
     // Parse request body
     const body = JSON.parse(event.body);
-    const { url, type } = body;
+    const { url, type, quantum } = body;
 
     if (!url) {
       console.log('[ANALYTICS] Missing URL in request');
@@ -1004,7 +1014,7 @@ exports.handler = async (event, context) => {
     });
 
     // Run the scan
-    const results = await scanUrl(validatedUrl);
+    const results = await scanUrl(validatedUrl, { quantum: quantum === true });
 
     const duration = Date.now() - startTime;
     console.log('[ANALYTICS] Scan completed:', {

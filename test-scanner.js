@@ -54,6 +54,49 @@ const tests = [
   }
 ];
 
+/**
+ * Quantum-ready check tests - fully offline (global.fetch is mocked)
+ */
+async function runQuantumTests() {
+  const { checkQuantumReady } = require('./netlify/functions/scan.js');
+  const realFetch = global.fetch;
+  const realToken = process.env.CLOUDFLARE_API_TOKEN;
+  let passed = 0;
+  let failed = 0;
+
+  const ok = (status, body) => async () => ({ status, json: async () => body });
+  const cases = [
+    { name: 'Quantum: pq true', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: true, kex: 4588, kexName: 'X25519MLKEM768' } }), check: r => r && r.status === 'pass' && r.severity === 'info' && r.title === 'Quantum-ready connection' },
+    { name: 'Quantum: pq false', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: false, kex: 29, kexName: 'X25519' } }), check: r => r && r.status === 'fail' && r.severity === 'info' && r.recommendation },
+    { name: 'Quantum: bugs set', token: 'test-token', fetch: ok(200, { success: true, result: { host: 'x', pq: false, bugs: { hrrFailure: true } } }), check: r => r && r.status === 'bugs' && r.severity === 'info' },
+    { name: 'Quantum: no token (no fetch call)', token: undefined, fetch: async () => { throw new Error('fetch must not be called'); }, check: r => r === null },
+    { name: 'Quantum: timeout (3s abort)', token: 'test-token', fetch: (u, o) => new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(new Error('aborted')))), check: r => r === null },
+    { name: 'Quantum: 429', token: 'test-token', fetch: ok(429, {}), check: r => r === null },
+    { name: 'Quantum: success=false', token: 'test-token', fetch: ok(200, { success: false }), check: r => r === null },
+    { name: 'Quantum: bad JSON', token: 'test-token', fetch: async () => ({ status: 200, json: async () => { throw new Error('bad json'); } }), check: r => r === null }
+  ];
+
+  for (const c of cases) {
+    process.stdout.write(`Testing: ${c.name}... `);
+    global.fetch = c.fetch;
+    if (c.token === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = c.token;
+    try {
+      const result = await checkQuantumReady('https://example.com/');
+      if (c.check(result)) { console.log('✅ PASSED'); passed++; }
+      else { console.log('❌ FAILED (unexpected result)'); failed++; }
+    } catch (error) {
+      console.log(`❌ FAILED (exception: ${error.message})`);
+      failed++;
+    }
+  }
+
+  global.fetch = realFetch;
+  if (realToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+  else process.env.CLOUDFLARE_API_TOKEN = realToken;
+  return { passed, failed };
+}
+
 async function runTests() {
   let passed = 0;
   let failed = 0;
@@ -98,6 +141,10 @@ async function runTests() {
       failed++;
     }
   }
+
+  const quantum = await runQuantumTests();
+  passed += quantum.passed;
+  failed += quantum.failed;
 
   console.log(`\n${'='.repeat(50)}`);
   console.log(`Results: ${passed} passed, ${failed} failed`);

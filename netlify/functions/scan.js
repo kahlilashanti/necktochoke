@@ -807,6 +807,63 @@ async function checkExposedFiles(url) {
 }
 
 /**
+ * Quantum-ready check (informational only, never scored).
+ * Asks Cloudflare Radar whether the host negotiates post-quantum TLS.
+ * Fails soft: any problem returns null and the scan carries on.
+ */
+async function checkQuantumReady(url) {
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  if (!token) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+
+  try {
+    const hostname = new URL(url).hostname;
+    const response = await fetch(
+      'https://api.cloudflare.com/client/v4/radar/post_quantum/tls/support?host=' + encodeURIComponent(hostname),
+      { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }
+    );
+    if (response.status !== 200) return null;
+
+    const data = await response.json();
+    if (!data || data.success !== true || !data.result || typeof data.result.pq !== 'boolean') return null;
+
+    const { pq, bugs } = data.result;
+    const hasBugs = !!bugs && Object.values(bugs).some(v => v === true);
+
+    if (hasBugs) {
+      return {
+        status: 'bugs',
+        severity: 'info',
+        title: 'Trouble with the new encryption',
+        description: 'Your server stumbles on the new encryption. Some visitors\' browsers may fail to connect.',
+        recommendation: 'Ask your host or AI tool to check your TLS settings.'
+      };
+    }
+    if (pq) {
+      return {
+        status: 'pass',
+        severity: 'info',
+        title: 'Quantum-ready connection',
+        description: 'Your site already uses the new kind of encryption designed to stay safe even against future quantum computers. Nothing to do here.'
+      };
+    }
+    return {
+      status: 'fail',
+      severity: 'info',
+      title: 'Not quantum-ready yet',
+      description: 'Your site still uses older encryption only. Today that\'s fine. But attackers can record encrypted traffic now and unlock it later once quantum computers exist. It\'s like mailing a postcard in a code that will one day be easy to crack.',
+      recommendation: 'Most hosts turn this on for you. Ask your AI tool: \'Is my hosting platform using post-quantum TLS (X25519MLKEM768)? How do I enable it?\' If you\'re behind Cloudflare, it\'s usually already on.'
+    };
+  } catch (error) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Main security scan function
  */
 async function scanUrl(url) {
@@ -831,9 +888,13 @@ async function scanUrl(url) {
     results.vulnerabilities = headerVulns;
   } else {
     // Site is responsive - continue with other checks
-    const fileVulns = await checkExposedFiles(url);
-    const aiBuilderVulns = await checkAIBuilderRisks(url);
+    const [fileVulns, aiBuilderVulns, quantum] = await Promise.all([
+      checkExposedFiles(url),
+      checkAIBuilderRisks(url),
+      checkQuantumReady(url)
+    ]);
     results.vulnerabilities = [...headerVulns, ...fileVulns, ...aiBuilderVulns];
+    if (quantum) results.quantum = quantum;
   }
 
   // Calculate summary
@@ -860,6 +921,9 @@ async function scanUrl(url) {
 
   return results;
 }
+
+// Exported for tests
+exports.checkQuantumReady = checkQuantumReady;
 
 /**
  * Netlify Function Handler

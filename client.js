@@ -511,6 +511,11 @@ document.addEventListener('DOMContentLoaded', () => {
       resultsContent.appendChild(noIssues);
     }
 
+    // Quantum-ready line (informational, not part of the score)
+    if (data.quantum) {
+      resultsContent.appendChild(createQuantumLine(data.quantum));
+    }
+
     // Add action buttons at the end
     if (allAdvice.length > 0) {
       const actionsDiv = createActionButtons(data, allAdvice);
@@ -711,6 +716,21 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
 
     return card;
+  }
+
+  /* ===================================
+     Create Quantum-ready Line
+     =================================== */
+
+  function createQuantumLine(quantum) {
+    const line = document.createElement('div');
+    line.className = quantum.status === 'pass' ? 'vulnerability success' : 'vulnerability info';
+    line.innerHTML = `
+      <h4>${escapeHtml(quantum.title)}</h4>
+      <p>${escapeHtml(quantum.description)}</p>
+      ${quantum.recommendation ? `<p><strong>How to fix it:</strong> ${escapeHtml(quantum.recommendation)}</p>` : ''}
+    `;
+    return line;
   }
 
   /* ===================================
